@@ -27,11 +27,15 @@ from .notify import Notifier
 from .providers import ALL, BY_ID, Options, fetch_all
 from .settings_window import SettingsWindow
 from .store import DATA_DIR, History, settings
+from .tooltip import Tip
 
 GLYPH = {"refresh": "", "chart": "", "pin": "", "unpin": "",
          "close": "", "settings": ""}
 GLYPH["activity"] = ""      # 목록 (작업 현황)
+GLYPH["info"] = ""          # 동그라미 안 i (이른 초기화 표시)
 ACTIVITY_EVERY_S = 15             # 팝업이 열려 있는 동안 작업 현황을 다시 모으는 간격
+# 이른 초기화 직전 조회가 이보다 오래전이면(PC가 꺼져 있었다면) 초기화된 시각을 "A ~ B 사이"로 쓴다
+EARLY_EXACT_S = 15 * 60
 log = logging.getLogger("agent_usage")
 
 
@@ -57,6 +61,21 @@ def reset_lines(rc) -> list[tuple[str, bool]]:
     if len(rc.kinds) > 1:
         return [(t("rc_kind_count", kind=k, n=n) + expires(end), True) for k, n, end in rc.kinds]
     return [(t("rc_count", n=rc.count) + expires(rc.expires_at), True)]
+
+
+def early_tip(e: dict, window_key: str, starts_on_use: bool) -> tuple[str, str]:
+    """이른 초기화 표시의 설명 (제목, 본문). e: Notifier.early_reset()의 기록."""
+    after, seen = e.get("after"), e["seen"]
+    if isinstance(after, (int, float)) and seen - after > EARLY_EXACT_S:
+        a, b = fmt.clock_span(after, seen)
+        when = t("early_between", a=a, b=b)
+    else:
+        when = fmt.clock(seen)
+    lines = [t("early_at", when=when), t("early_planned", when=fmt.clock(e["planned"]))]
+    span = {"weekly": t("span_week"), "five_hour": t("span_5h")}.get(window_key)
+    if starts_on_use and span:
+        lines.append(t("early_next", span=span))
+    return t("early_title"), "\n".join(lines)
 
 
 class App:
@@ -392,6 +411,7 @@ class Popup:
         self._wheel_bound = False
         self.history = HistoryPanel(self)      # 팝업 옆에 붙는 사용 기록 패널
         self.activity = ActivityPanel(self)    # 그 바깥쪽에 붙는 작업 현황 패널
+        self.tip = Tip(self)                   # 카드 표시(ⓘ)의 설명 창
 
     def px(self, v: float) -> int:
         return int(round(v * self.app.scale))
@@ -465,6 +485,7 @@ class Popup:
     def recreate(self) -> None:
         """테마가 바뀌면 팝업과 옆 패널을 새 색으로 다시 만든다. 보이던 팝업은 그 자리에 다시 보인다."""
         was_visible = self.visible
+        self.tip.destroy()
         for w in (self.win, self.history.win, self.activity.win):
             if w:
                 w.destroy()
@@ -494,6 +515,7 @@ class Popup:
         self.win.configure(bg=pal["border"])
         self.win.bind("<Escape>", lambda e: self.hide())
         self.win.bind("<FocusOut>", lambda e: self.app.root.after(150, self._check_focus))  # 앱 기본 창에 예약: 테마 변경으로 이 창이 사라져도 확인은 그대로 돈다
+        self.win.bind("<ButtonPress-1>", lambda e: self.tip.hide(), add="+")   # 고정한 설명은 팝업 다른 곳을 누르면 닫는다
         outer = tk.Frame(self.win, bg=pal["bg"])
         outer.pack(fill="both", expand=True, padx=1, pady=1)
         # 화면보다 길어지면 스크롤된다 (카드가 많거나 화면 배율이 클 때)
@@ -524,6 +546,7 @@ class Popup:
             self.win.after(50, self.win.focus_force)
 
     def hide(self) -> None:
+        self.tip.hide()
         self.history.hide()
         self.activity.hide()
         if self.win and self.visible:
@@ -591,6 +614,7 @@ class Popup:
         except (AttributeError, tk.TclError):
             inside = False
         if inside:
+            self.tip.hide()                    # 설명이 가리키던 표시가 움직인다
             self.canvas.yview_scroll(-1 if e.delta > 0 else 1, "units")
 
     # 고정 상태에서는 머리글을 끌어 옮길 수 있다
@@ -612,9 +636,11 @@ class Popup:
     def _model(self) -> dict:
         app = self.app
         threshold = app.settings["low_threshold"]
+        now = time.time()
         cards = []
         for pid in app.visible:
             mod = BY_ID[pid]
+            starts_on_use = bool(getattr(mod, "CYCLE_STARTS_ON_USE", False))
             latest, good = app.latest.get(pid), app.good.get(pid)
             shown = good or latest
             card = {"id": pid, "title": mod.TITLE, "tag": t("experimental") if mod.EXPERIMENTAL else "",
@@ -628,9 +654,12 @@ class Popup:
                     cd = fmt.countdown(w.resets_at)
                     when = t("reset_done") if cd == t("cd_done") else (
                         t("resets_in", cd=cd, clock=fmt.clock(w.resets_at)) if cd else "")
+                    # 예정보다 일찍 시작한 주기면 그 주기가 끝날 때까지 한도 이름 옆에 표시한다
+                    early = app.notifier.early_reset(pid, w.key) if w.resets_at and w.resets_at > now else None
                     card["rows"].append({"key": w.key, "label": w.label, "note": w.note,
                                          "pct": t("pct_left", pct=f"{r:.0f}"), "remaining": r,
-                                         "color": theme.STATUS[theme.level(r, threshold)], "when": when})
+                                         "color": theme.STATUS[theme.level(r, threshold)], "when": when,
+                                         "early": early_tip(early, w.key, starts_on_use) if early else None})
                 if good.reset_credits is not None:
                     card["reset"] = reset_lines(good.reset_credits)
                 card["extras"] = list(good.extra)
@@ -651,7 +680,7 @@ class Popup:
     def _signature(self, m: dict):
         return (self.pinned, i18n.lang(), tuple(
             (c["id"], c["loading"], bool(c["plan"]), bool(c["meta"]),
-             tuple((r["key"], bool(r["note"]), bool(r["when"])) for r in c["rows"]),
+             tuple((r["key"], bool(r["note"]), bool(r["when"]), bool(r["early"])) for r in c["rows"]),
              tuple(bold for _, bold in c["reset"]), len(c["extras"]), c["problem"] is not None, bool(c["hint"]),
              bool(c["login"]))
             for c in m["cards"]))
@@ -728,6 +757,7 @@ class Popup:
         self.refs["footer"] = self._label(body, m["footer"], 8, "muted", bg="bg")
         self.refs["footer"].pack(anchor="e", padx=self.px(14), pady=(self.px(2), self.px(8)))
         if self.body:
+            self.tip.hide()                    # 설명이 가리키던 표시도 함께 사라진다
             self.body.destroy()
         body.pack(fill="both", expand=True)
         self.body = body
@@ -822,6 +852,9 @@ class Popup:
         line.pack(fill="x", pady=(px(8), 0))
         refs["label"] = self._label(line, row["label"], 9, "text2")
         refs["label"].pack(side="left")
+        if row["early"]:
+            refs["early"] = self._early_mark(line, row["early"])
+            refs["early"].pack(side="left", padx=(px(3), 0), pady=(px(1), 0))
         if row["note"]:
             refs["note"] = self._label(line, row["note"], 8, "muted")
             refs["note"].pack(side="left", padx=(px(6), 0), pady=(px(1), 0))
@@ -837,6 +870,14 @@ class Popup:
             refs["when"] = self._label(parent, row["when"], 8, "muted")
             refs["when"].pack(anchor="w")
         return refs
+
+    def _early_mark(self, parent, tip: tuple[str, str]) -> tk.Label:
+        """한도 이름 옆 이른 초기화 표시. 마우스를 올리면 설명이 나오고, 누르면 고정된다."""
+        pal = self.app.pal
+        mark = tk.Label(parent, text=GLYPH["info"], font=(theme.ICON_FONT, 8), fg=pal["series"][0],
+                        bg=pal["card"], cursor="hand2")
+        self.tip.attach(mark, tip)
+        return mark
 
     def _draw_bar(self, canvas: tk.Canvas) -> None:
         width = canvas.winfo_width()
@@ -868,6 +909,10 @@ class Popup:
                 self._set(r.get("note"), row["note"])
                 self._set(r["pct"], row["pct"])
                 self._set(r.get("when"), row["when"])
+                mark = r.get("early")
+                if mark is not None and row["early"] and mark.tip != row["early"]:
+                    mark.tip = row["early"]            # "오늘 09:35"가 다음 날 "11/24(화) 09:35"로 바뀌는 등
+                    self.tip.refresh(mark)
                 value = (row["remaining"], row["color"])
                 if r["bar"].value != value:
                     r["bar"].value = value

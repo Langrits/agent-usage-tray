@@ -13,6 +13,7 @@ A small Windows tray app that shows how much of your **Claude, Codex, Cursor and
 - Click it for a card per service: remaining bar, time until reset, reset time, reset credits.
 - **Pin** the popup to keep it on screen as a widget (drag it by the title bar).
 - **Alerts** when a limit runs low, when it resets, and when a reset credit arrives.
+- **Early resets**: when a service resets a limit before its planned time (OpenAI sometimes resets Codex limits for everyone), you get an alert and an ⓘ mark next to the limit's name. Hover over it or click it to see when it reset and when it was planned. Resets you made with your own reset credit are left out.
 - **Usage history** panel next to the popup: a mini chart per service, lined up with its card when the whole popup fits on screen (24h / 7d / 30d). Toggle it with the chart button.
 - **Agent activity** panel: only the Claude / Codex / Cursor work in progress right now (waiting for you / stopped by a usage limit / running / gone quiet). Toggle it with the list button.
 - Services you are not signed in to are hidden automatically. Korean and English UI.
@@ -86,7 +87,7 @@ Open **Settings…** from the tray menu or the ⚙ button in the popup.
 |---|---|
 | Show each service: Auto (when signed in) / Show / Hide | Auto |
 | Low usage alert · threshold (remaining) | On · 20% |
-| Reset alerts (a limit resets or a reset credit arrives) | On |
+| Reset alerts (a limit resets, resets earlier than planned, or a reset credit arrives) | On |
 | Refresh every | 5 min |
 | Renew logins automatically (Claude · Gemini) | On |
 | Start with Windows | Off |

@@ -23,6 +23,8 @@ log = logging.getLogger("agent_usage")
 ID = "codex"
 TITLE = "Codex"
 EXPERIMENTAL = False
+# 한도가 초기화된 뒤 새 주기는 다시 쓰기 시작할 때 시작된다 (그 전까지는 초기화 시각이 조회 때마다 뒤로 밀린다)
+CYCLE_STARTS_ON_USE = True
 
 CODEX_DIR = os.environ.get("CODEX_HOME") or os.path.join(HOME, ".codex")
 AUTH_PATH = os.path.join(CODEX_DIR, "auth.json")

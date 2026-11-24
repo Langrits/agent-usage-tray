@@ -34,6 +34,12 @@ def clock(ts: float | None) -> str:
     return t("date", m=dt.month, d=dt.day, wd=t("weekdays")[dt.weekday()], hm=hm)
 
 
+def clock_span(a: float, b: float) -> tuple[str, str]:
+    """두 시각을 clock() 형식으로. 같은 날이면 뒤쪽은 시각만 (예: "오늘 02:00", "09:35")."""
+    da, db = (datetime.fromtimestamp(round(x / 60) * 60) for x in (a, b))
+    return clock(a), (db.strftime("%H:%M") if da.date() == db.date() else clock(b))
+
+
 def describe_reset(ts: float | None) -> str:
     if not ts:
         return ""
