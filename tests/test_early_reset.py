@@ -159,6 +159,30 @@ class EarlyResetTest(unittest.TestCase):
         self.check(T0 + 900, 0, T0 + 900 + 7 * D)
         self.assertEqual(self.titles(), [t("n_early_title")])
 
+    def test_old_data_does_not_move_the_credit_count_either(self):
+        # 옛 자료에 재설정권 개수가 실려 와도 비교 기준을 바꾸지 않는다 (바꾸면 다음 조회에서 '줄지 않았다'가 된다)
+        self.check(T0, 70, T0 + 2 * D, credits=2)
+        self.check(T0 + 300, 0, T0 + 300 + 7 * D, credits=2)
+        self.check(T0 + 600, 0, T0 + 300 + 7 * D, credits=1, data_at=T0 + 300)
+        self.check(T0 + 900, 0, T0 + 900 + 7 * D, credits=1)
+        self.assertEqual(self.titles(), [t("n_reset_title")])
+        self.assertIsNone(self.early())
+
+    def test_clock_set_back_does_not_freeze_the_alerts(self):
+        self.check(T0, 70, T0 + 600)
+        self.check(T0 - H, 90, T0 + 600)           # PC 시계가 1시간 뒤로 갔다
+        self.assertEqual(self.titles(), [t("n_low_title")])
+        self.check(T0 - H + 300, 91, T0 + 600)
+        self.assertEqual(len(self.sent), 1)        # 그 뒤로는 평소처럼 (같은 주기라 부족 알림은 한 번)
+
+    def test_records_expire_even_if_only_old_data_comes(self):
+        self.check(T0, 40, T0 + 5 * D)
+        self.check(T0 + 300, 0, T0 + 300 + 7 * D)
+        self.check(T0 + 600, 0, T0 + 300 + 7 * D)
+        self.assertIsNotNone(self.early())
+        self.check(T0 + 8 * D, 0, T0 + 300 + 7 * D, data_at=T0 + 600)   # 새 자료 없이 옛 기록만 다시 읽힌다
+        self.assertIsNone(self.early())
+
     def test_candidate_survives_a_restart(self):
         self.check(T0, 40, T0 + 5 * D)
         self.check(T0 + 300, 0, T0 + 300 + 7 * D)

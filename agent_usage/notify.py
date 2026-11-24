@@ -23,6 +23,8 @@ REARM_MARGIN = 10
 # 예정 초기화까지 이보다 많이 남았을 때 새 주기가 시작되면 "예정보다 일찍 초기화"로 본다
 EARLY_MARGIN_S = 3600
 EARLY_FIELDS = ("after", "seen", "planned")   # 직전 조회 시각, 초기화를 확인한 시각, 원래 예정 시각
+# 마지막으로 본 자료의 시각이 지금보다 이만큼 넘게 미래면 PC 시계가 뒤로 간 것으로 보고 새 자료를 받는다
+CLOCK_BACK_S = 60
 
 
 def same_cycle(a, b) -> bool:
@@ -55,11 +57,28 @@ class Notifier:
             return None if _num(prev) else "same"     # 재설정권 정보가 원래 없는 서비스는 줄지 않은 것으로 본다
         return "used" if _num(prev) and usage.reset_credits.count < prev else "same"
 
+    def _expire(self, usage: Usage, now: float) -> None:
+        """주기가 끝난 한도의 이른 초기화 기록·후보를 지운다 (새 자료가 오지 않아 판단을 건너뛸 때)."""
+        for w in usage.windows:
+            entry = self.state[f"{usage.provider}:{w.key}"]
+            if isinstance(entry, dict) and _num(entry.get("resets_at")) and now >= entry["resets_at"]:
+                entry.pop("early", None)
+                entry.pop("early_pending", None)
+
     def check(self, usage: Usage) -> None:
         if not usage.ok:
             return
         now = time.time()
         seen = min(usage.data_at or now, now)      # 이 데이터의 기준 시각
+        last_key = f"{usage.provider}:seen"
+        last = self.state[last_key]
+        if _num(last) and seen <= last <= now + CLOCK_BACK_S:
+            # 이미 본 것보다 오래된(또는 같은) 자료: 예를 들어 조회가 실패해 다시 읽은 옛 작업 기록.
+            # 이것으로 판단하면 지난 상태로 되돌아가 같은 초기화를 두 번 알리게 되므로 판단도 저장도 하지 않는다
+            # (재설정권 개수도). 마지막 시각이 지금보다 미래면 PC 시계가 뒤로 간 것이라 새 자료로 받는다
+            self._expire(usage, now)
+            self.state.save()
+            return
         threshold = self.settings["low_threshold"]
         notify_reset = bool(self.settings["notify_reset"])
         credits = self._credits(usage)
@@ -69,10 +88,6 @@ class Notifier:
             key = f"{usage.provider}:{w.key}"
             prev = self.state[key]
             prev = prev if isinstance(prev, dict) and _num(prev.get("used")) else {}
-            if _num(prev.get("ts")) and seen <= prev["ts"]:
-                # 이미 본 것보다 오래된(또는 같은) 자료: 예를 들어 조회가 실패해 다시 읽은 옛 작업 기록.
-                # 이것으로 판단하면 지난 상태로 되돌아가 같은 초기화를 두 번 알리게 되므로 판단도 저장도 하지 않는다
-                continue
             remaining = 100 - w.used_pct
             name = f"{usage.title} {w.label}"
             planned = prev.get("resets_at")
@@ -135,4 +150,5 @@ class Notifier:
             if notify_reset and prev_count is not None and usage.reset_credits.count > prev_count:
                 self.send(t("n_rc_title"), t("n_rc", title=usage.title, n=usage.reset_credits.count))
             self.state.data[key] = usage.reset_credits.count
+        self.state.data[last_key] = seen
         self.state.save()
