@@ -66,7 +66,8 @@ KO = {
     "n_rc_title": "재설정권", "n_rc": "{title} 재설정권이 생겼어요 · {n}개 보유",
     "n_early_title": "이른 초기화",
     "n_early": "{name} 한도가 예정보다 일찍 초기화됐어요 · 원래 {planned} · 지금 {r}% 남음",
-    # 카드의 이른 초기화 표시(ⓘ)에 마우스를 올리면 나오는 설명
+    # 카드의 이른 초기화 배지와, 배지에 마우스를 올리면 나오는 설명
+    "early_badge": "갱신",
     "early_title": "예정보다 일찍 초기화됨", "early_at": "• 초기화된 시각: {when}",
     "early_planned": "• 원래 예정: {when}", "early_between": "{a} ~ {b} 사이",
     "early_next": "• 다음 초기화: 초기화 후 처음 쓴 때부터 {span} 뒤",
@@ -154,6 +155,7 @@ EN = {
     "n_rc_title": "Reset credit", "n_rc": "{title}: new reset credit · {n} available",
     "n_early_title": "Early reset",
     "n_early": "{name} reset earlier than planned (was {planned}) · {r}% left",
+    "early_badge": "Renewed",
     "early_title": "Reset earlier than planned", "early_at": "• Reset at: {when}",
     "early_planned": "• Planned: {when}", "early_between": "between {a} and {b}",
     "early_next": "• Next reset: {span} after your first use since the reset",

@@ -12,11 +12,13 @@ STATUS = {"good": "#0ca30c", "warning": "#fab219", "critical": "#d03b3b", "none"
 DARK = {
     "bg": "#0d0d0d", "card": "#1a1a19", "text": "#ffffff", "text2": "#c3c2b7", "muted": "#898781",
     "grid": "#2c2c2a", "axis": "#383835", "track": "#2c2c2a", "border": "#383835", "hover": "#2c2c2a",
+    "tint": "#1c2f47",          # 배지 바탕 (series[0] 글자와 함께)
     "series": ["#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#008300", "#9085e9", "#e66767"],
 }
 LIGHT = {
     "bg": "#f9f9f7", "card": "#fcfcfb", "text": "#0b0b0b", "text2": "#52514e", "muted": "#898781",
     "grid": "#e1e0d9", "axis": "#c3c2b7", "track": "#e1e0d9", "border": "#e1e0d9", "hover": "#efeee9",
+    "tint": "#dbe8f8",
     "series": ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#4a3aa7", "#e34948"],
 }
 

@@ -35,9 +35,11 @@ class EarlyResetTest(unittest.TestCase):
     def tearDown(self):
         i18n.set_language(None)
 
-    def check(self, at, used, resets_at, credits=None):
-        u = Usage(self.provider, "Codex", windows=[Window("weekly", "주간", used, resets_at)],
-                  reset_credits=None if credits is None else ResetCredits(credits), data_at=at)
+    def check(self, at, used, resets_at, credits=None, data_at=None, windows=None):
+        """at: 조회한 시각, data_at: 자료의 기준 시각(작업 기록으로 대신하면 과거일 수 있다). credits=None: 개수 없음."""
+        u = Usage(self.provider, "Codex", windows=windows or [Window("weekly", "주간", used, resets_at)],
+                  reset_credits=None if credits is None else ResetCredits(credits),
+                  data_at=at if data_at is None else data_at)
         with mock.patch.object(notify.time, "time", return_value=at):
             self.n.check(u)
 
@@ -100,12 +102,14 @@ class EarlyResetTest(unittest.TestCase):
         self.assertIsNone(self.early())
 
     def test_unused_window_drifting_later_is_not_a_reset(self):
-        # 0%인 동안 Codex 초기화 시각은 조회마다 뒤로 밀린다 (30분 간격 조회면 한 번에 30분)
-        for i in range(6):
-            at = T0 + i * 30 * 60
-            self.check(at, 0, at + 7 * D)
-        self.assertEqual(self.sent, [])
-        self.assertIsNone(self.early())
+        # 0%인 동안 Codex 초기화 시각은 조회마다 뒤로 밀린다 (조회 간격이 30분·60분이면 한 번에 그만큼)
+        for minutes in (30, 60):
+            self.provider = f"test-drift-{minutes}"
+            for i in range(6):
+                at = T0 + i * minutes * 60
+                self.check(at, 0, at + 7 * D)
+            self.assertEqual(self.sent, [])
+            self.assertIsNone(self.early())
 
     def test_mark_ends_with_its_cycle(self):
         self.check(T0, 40, T0 + 5 * D)
@@ -113,8 +117,72 @@ class EarlyResetTest(unittest.TestCase):
         self.check(T0 + 600, 5, T0 + 300 + 7 * D)
         self.assertIsNotNone(self.early())
         end = T0 + 300 + 7 * D
+        self.check(end - 50, 30, end)              # 끝나기 50초 전에는 아직 표시한다
+        self.assertIsNotNone(self.early())
         self.check(end + 60, 0, end + 60 + 7 * D)
         self.assertIsNone(self.early())
+
+    def test_unknown_credit_count_waits_instead_of_confirming(self):
+        # 재설정권 개수가 없는 조회(작업 기록으로 대신한 조회)는 '줄지 않았다'가 아니라 '모른다'
+        self.check(T0, 70, T0 + 2 * D, credits=2)
+        self.check(T0 + 300, 0, T0 + 300 + 7 * D, credits=2)
+        self.check(T0 + 600, 0, T0 + 600 + 7 * D, credits=None)
+        self.assertEqual(self.sent, [])
+        self.assertIsNone(self.early())
+        self.check(T0 + 900, 0, T0 + 900 + 7 * D, credits=1)   # 알고 보니 재설정권을 썼다
+        self.assertEqual(self.titles(), [t("n_reset_title")])
+        self.assertIsNone(self.early())
+
+    def test_unknown_credit_count_then_unchanged_confirms(self):
+        self.check(T0, 70, T0 + 2 * D, credits=2)
+        self.check(T0 + 300, 0, T0 + 300 + 7 * D, credits=2)
+        self.check(T0 + 600, 0, T0 + 600 + 7 * D, credits=None)
+        self.check(T0 + 900, 0, T0 + 900 + 7 * D, credits=2)
+        self.assertEqual(self.titles(), [t("n_early_title")])
+        self.assertIsNotNone(self.early())
+
+    def test_old_log_data_after_a_failed_request_is_ignored(self):
+        # 10:00, 10:05 조회 성공 → 10:10 조회 실패로 10:00 작업 기록을 다시 읽음 → 10:15 조회 성공(재설정권 1개 줄어 있음)
+        self.check(T0, 70, T0 + 2 * D, credits=2)
+        self.check(T0 + 300, 0, T0 + 300 + 7 * D, credits=2)
+        self.check(T0 + 600, 70, T0 + 2 * D, credits=None, data_at=T0)
+        self.assertEqual(self.sent, [])
+        self.check(T0 + 900, 0, T0 + 300 + 7 * D, credits=1)
+        self.assertEqual(self.titles(), [t("n_reset_title")])   # 한 번만
+        self.assertIsNone(self.early())
+
+    def test_the_same_data_again_does_not_confirm(self):
+        self.check(T0, 40, T0 + 5 * D)
+        self.check(T0 + 300, 0, T0 + 300 + 7 * D)
+        self.check(T0 + 600, 0, T0 + 300 + 7 * D, data_at=T0 + 300)   # 같은 기록을 다시 읽음
+        self.assertEqual(self.sent, [])
+        self.check(T0 + 900, 0, T0 + 900 + 7 * D)
+        self.assertEqual(self.titles(), [t("n_early_title")])
+
+    def test_candidate_survives_a_restart(self):
+        self.check(T0, 40, T0 + 5 * D)
+        self.check(T0 + 300, 0, T0 + 300 + 7 * D)
+        self.n = Notifier(self.settings, lambda title, msg: self.sent.append((title, msg)))   # 앱을 다시 켰다
+        self.check(T0 + 4 * H, 0, T0 + 4 * H + 7 * D)
+        self.assertEqual(self.titles(), [t("n_early_title")])
+
+    def test_several_limits_reset_early_together(self):
+        def both(at, used, five, week, credits):
+            self.check(at, None, None, credits=credits, windows=[Window("five_hour", "5시간", used[0], five),
+                                                                 Window("seven_day", "주간", used[1], week)])
+        both(T0, (50, 40), T0 + 3 * H, T0 + 4 * D, 2)
+        both(T0 + 300, (0, 0), None, T0 + 300 + 7 * D, 2)          # 5시간 한도는 쓰기 전까지 초기화 시각이 없다
+        both(T0 + 600, (0, 0), None, T0 + 600 + 7 * D, 2)
+        # 5시간 한도는 초기화 시각이 없어 이르다고 판단할 수 없으니 지금까지처럼 일반 초기화 알림, 주간은 이른 초기화
+        self.assertEqual(self.titles(), [t("n_reset_title"), t("n_early_title")])
+        self.assertIsNotNone(self.n.early_reset(self.provider, "seven_day"))
+        both(T0 + 900, (10, 1), T0 + 900 + 5 * H, T0 + 600 + 7 * D, 2)
+        later = T0 + 2 * H
+        both(later, (0, 0), later + 5 * H, later + 7 * D, 1)                 # 재설정권을 쓰면 둘 다 빠진다
+        both(later + 300, (0, 0), later + 300 + 5 * H, later + 300 + 7 * D, 1)
+        self.assertEqual(self.titles(), [t("n_reset_title"), t("n_early_title")])     # 더 늘지 않는다
+        self.assertIsNone(self.n.early_reset(self.provider, "five_hour"))
+        self.assertIsNone(self.n.early_reset(self.provider, "seven_day"))
 
     def test_reset_alert_switch_off_still_marks_the_card(self):
         self.settings.data["notify_reset"] = False        # 이 시험 안에서만 (파일에 저장하지 않는다)

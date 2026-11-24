@@ -32,7 +32,6 @@ from .tooltip import Tip
 GLYPH = {"refresh": "", "chart": "", "pin": "", "unpin": "",
          "close": "", "settings": ""}
 GLYPH["activity"] = ""      # 목록 (작업 현황)
-GLYPH["info"] = ""          # 동그라미 안 i (이른 초기화 표시)
 ACTIVITY_EVERY_S = 15             # 팝업이 열려 있는 동안 작업 현황을 다시 모으는 간격
 # 이른 초기화 직전 조회가 이보다 오래전이면(PC가 꺼져 있었다면) 초기화된 시각을 "A ~ B 사이"로 쓴다
 EARLY_EXACT_S = 15 * 60
@@ -411,7 +410,7 @@ class Popup:
         self._wheel_bound = False
         self.history = HistoryPanel(self)      # 팝업 옆에 붙는 사용 기록 패널
         self.activity = ActivityPanel(self)    # 그 바깥쪽에 붙는 작업 현황 패널
-        self.tip = Tip(self)                   # 카드 표시(ⓘ)의 설명 창
+        self.tip = Tip(self)                   # 카드의 갱신 배지에 붙는 설명 창
 
     def px(self, v: float) -> int:
         return int(round(v * self.app.scale))
@@ -854,7 +853,7 @@ class Popup:
         refs["label"].pack(side="left")
         if row["early"]:
             refs["early"] = self._early_mark(line, row["early"])
-            refs["early"].pack(side="left", padx=(px(3), 0), pady=(px(1), 0))
+            refs["early"].pack(side="left", padx=(px(5), 0))
         if row["note"]:
             refs["note"] = self._label(line, row["note"], 8, "muted")
             refs["note"].pack(side="left", padx=(px(6), 0), pady=(px(1), 0))
@@ -872,10 +871,10 @@ class Popup:
         return refs
 
     def _early_mark(self, parent, tip: tuple[str, str]) -> tk.Label:
-        """한도 이름 옆 이른 초기화 표시. 마우스를 올리면 설명이 나오고, 누르면 고정된다."""
+        """한도 이름 옆 이른 초기화 배지("갱신"). 마우스를 올리면 설명이 나오고, 누르면 고정된다."""
         pal = self.app.pal
-        mark = tk.Label(parent, text=GLYPH["info"], font=(theme.ICON_FONT, 8), fg=pal["series"][0],
-                        bg=pal["card"], cursor="hand2")
+        mark = tk.Label(parent, text=t("early_badge"), font=(theme.FONT, 7, "bold"), fg=pal["series"][0],
+                        bg=pal["tint"], padx=self.px(4), pady=0, cursor="hand2")
         self.tip.attach(mark, tip)
         return mark
 

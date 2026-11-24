@@ -3,7 +3,7 @@
 예정보다 이른 초기화: 예정 초기화 시각이 한참 남았는데 사용량이 줄고 새 주기가 시작되면, 서비스가 한도를
 예정보다 일찍 초기화한 것이다 (OpenAI는 Codex 한도를 전체 사용자에게 수시로 초기화한다).
 사용자가 재설정권을 쓴 경우는 뺀다. 재설정권 개수가 사용량보다 한 조회 늦게 줄어들 수 있어서, 후보로 두었다가
-다음 조회에서 확정한다. 확정한 기록은 그 주기가 끝날 때까지 카드의 표시(ⓘ)에 쓴다.
+다음 조회에서 확정한다. 확정한 기록은 그 주기가 끝날 때까지 카드의 "갱신" 배지에 쓴다.
 """
 from __future__ import annotations
 
@@ -47,12 +47,13 @@ class Notifier:
         early = entry.get("early") if isinstance(entry, dict) else None
         return early if isinstance(early, dict) and _num(early.get("seen")) and _num(early.get("planned")) else None
 
-    def _credit_used(self, usage: Usage) -> bool:
-        """지난 조회보다 재설정권이 줄었는지 (사용자가 재설정권을 썼다)."""
-        if usage.reset_credits is None:
-            return False
+    def _credits(self, usage: Usage) -> str | None:
+        """지난 조회와 비교한 재설정권: "used"(줄었다 = 사용자가 썼다) / "same"(줄지 않았다) /
+        None(알 수 없다: 전에는 개수를 받았는데 이번 조회에는 없다. 예: Codex 작업 기록으로 대신한 조회)."""
         prev = self.state[f"{usage.provider}:reset_credits"]
-        return _num(prev) and usage.reset_credits.count < prev
+        if usage.reset_credits is None:
+            return None if _num(prev) else "same"     # 재설정권 정보가 원래 없는 서비스는 줄지 않은 것으로 본다
+        return "used" if _num(prev) and usage.reset_credits.count < prev else "same"
 
     def check(self, usage: Usage) -> None:
         if not usage.ok:
@@ -61,13 +62,17 @@ class Notifier:
         seen = min(usage.data_at or now, now)      # 이 데이터의 기준 시각
         threshold = self.settings["low_threshold"]
         notify_reset = bool(self.settings["notify_reset"])
-        credit_used = self._credit_used(usage)
+        credits = self._credits(usage)
         for w in usage.windows:
             if w.used_pct is None:
                 continue
             key = f"{usage.provider}:{w.key}"
             prev = self.state[key]
             prev = prev if isinstance(prev, dict) and _num(prev.get("used")) else {}
+            if _num(prev.get("ts")) and seen <= prev["ts"]:
+                # 이미 본 것보다 오래된(또는 같은) 자료: 예를 들어 조회가 실패해 다시 읽은 옛 작업 기록.
+                # 이것으로 판단하면 지난 상태로 되돌아가 같은 초기화를 두 번 알리게 되므로 판단도 저장도 하지 않는다
+                continue
             remaining = 100 - w.used_pct
             name = f"{usage.title} {w.label}"
             planned = prev.get("resets_at")
@@ -75,17 +80,22 @@ class Notifier:
             early, pending = prev.get("early"), prev.get("early_pending")
 
             # 지난 조회에서 찾은 이른 초기화 후보를 확정한다. 그사이 재설정권이 줄었으면 직접 쓴 것이라 뺀다
-            if isinstance(pending, dict):
-                if credit_used:
-                    if notify_reset and pending.get("big"):     # 재설정권으로 초기화: 지금까지처럼 일반 초기화 알림
-                        self.send(t("n_reset_title"), t("n_reset", name=name, r=f"{remaining:.0f}"))
-                else:
-                    early = {k: pending.get(k) for k in EARLY_FIELDS}
-                    if notify_reset:
-                        self.send(t("n_early_title"), t("n_early", name=name, planned=clock(early["planned"]),
-                                                        r=f"{remaining:.0f}"))
-            pending = None
-            if early and passed:                   # 일찍 시작한 주기도 끝났다
+            if not isinstance(pending, dict):
+                pending = None
+            elif _num(planned) and now >= planned:     # 확정하기 전에 그 주기도 끝났다
+                pending = None
+            elif credits == "used":
+                if notify_reset and pending.get("big"):     # 재설정권으로 초기화: 지금까지처럼 일반 초기화 알림
+                    self.send(t("n_reset_title"), t("n_reset", name=name, r=f"{remaining:.0f}"))
+                pending = None
+            elif credits == "same":
+                early = {k: pending.get(k) for k in EARLY_FIELDS}
+                if notify_reset:
+                    self.send(t("n_early_title"), t("n_early", name=name, planned=clock(early["planned"]),
+                                                    r=f"{remaining:.0f}"))
+                pending = None
+            # credits is None: 재설정권 개수를 모르는 조회라 다음 조회로 미룬다
+            if early and _num(planned) and now >= planned:     # 일찍 시작한 주기도 끝났다
                 early = None
 
             if prev:
@@ -95,7 +105,7 @@ class Notifier:
                 is_early = new_cycle and w.used_pct < prev["used"] - 0.5 and seen < planned - EARLY_MARGIN_S
                 if is_early:
                     early = None                   # 전에 일찍 시작한 주기는 이번 초기화로 끝났다
-                if is_early and not credit_used:   # 알림은 다음 조회에서 확정할 때 보낸다
+                if is_early and credits != "used":     # 알림은 다음 조회에서 확정할 때 보낸다
                     pending = {"after": prev.get("ts"), "seen": seen, "planned": planned, "big": big_drop}
                 elif notify_reset and ((passed and dropped) or big_drop):
                     self.send(t("n_reset_title"), t("n_reset", name=name, r=f"{remaining:.0f}"))
