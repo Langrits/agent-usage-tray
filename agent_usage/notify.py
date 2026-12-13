@@ -92,13 +92,17 @@ class Notifier:
         rc = usage.reset_credits
         exact = bool(rc and rc.expiries)          # 소멸 시각별 개수를 안다. 모르면 종류별 개수와 가장 이른 시각만 안다
         items = (rc.expiries or rc.kinds or [("", rc.count, rc.expires_at)]) if rc and notify else []
+        free = list(records)       # 이번 조회의 항목과 아직 짝짓지 않은 저장 기록. 기록 하나는 항목 하나에만 쓴다
         for kind, n, end in items:
             if not _num(n) or n < 1 or not _num(end) or end <= now:
                 continue
+            near = [r for r in free if r["kind"] == kind and abs(r["end"] - end) < EXPIRY_TOLERANCE_S]
+            rec = min(near, key=lambda r: abs(r["end"] - end)) if near else None
+            if rec:
+                free.remove(rec)
             stage = next((s for s, secs in EXPIRY_STAGES if end - now <= secs), None)
             if stage is None:
                 continue
-            rec = next((r for r in records if r["kind"] == kind and abs(r["end"] - end) < EXPIRY_TOLERANCE_S), None)
             if rec and EXPIRY_RANK[rec["stage"]] >= EXPIRY_RANK[stage]:
                 continue
             text = "n_rc_exp_one" if n == 1 else ("n_rc_exp_n" if exact else "n_rc_exp_many")

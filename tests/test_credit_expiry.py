@@ -201,6 +201,18 @@ class CreditExpiryAlertTest(unittest.TestCase):
         self.check(END - 9 * H, [("전체", 1, END + 300)])
         self.assertEqual(len(self.expiry()), 2)
 
+    def test_two_credits_seconds_apart_do_not_share_a_record(self):
+        # Codex 재검토 지적: 30초 차이로 만료되는 두 장이 방금 만든 기록 하나를 같이 써서 한 장만 알렸다
+        two = ResetCredits(2, END, expiries=[("전체", 1, END), ("전체", 1, END + 30)])
+        self.check_rc(END - 2 * D, two)
+        self.assertEqual(len(self.expiry()), 2)
+        self.check_rc(END - 2 * D + 300, ResetCredits(2, END, expiries=[("전체", 1, END + 1), ("전체", 1, END + 29)]))
+        self.assertEqual(len(self.expiry()), 2)                # 같은 자료를 다시 조회해도 그대로
+        self.check_rc(END - 12 * H, two)
+        self.assertEqual(len(self.expiry()), 4)
+        self.check_rc(END - 11 * H, two)
+        self.assertEqual(len(self.expiry()), 4)
+
     def test_no_repeat_when_the_time_moves_later_right_at_the_expiry(self):
         self.check(END - 10 * H, [("전체", 1, END)])
         self.check(END, [("전체", 1, END + 1)])                 # 지적 3: 기록을 먼저 지워 다시 알렸다
