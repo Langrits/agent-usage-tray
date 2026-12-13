@@ -3,7 +3,7 @@ import os
 import sys
 import time
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -148,6 +148,90 @@ class CreditExpiryAlertTest(unittest.TestCase):
         self.check(END - 10 * D, count=0, title="Codex")
         self.check(END - 2 * D, count=1, expires_at=END, title="Codex")     # 새로 생겼는데 벌써 3일 안
         self.assertEqual([title for title, _ in self.sent], [t("n_rc_title"), t("n_rc_exp_title")])
+
+    def check_rc(self, at, rc, title="Claude"):
+        with mock.patch.object(notify.time, "time", return_value=at):
+            self.n.check(Usage(self.provider, title, reset_credits=rc, data_at=at))
+
+    def test_two_credits_of_one_kind_each_get_both_stages(self):
+        # Codex 검토 지적 1: 종류별 가장 이른 시각만 보면 둘째 장의 3일 전 알림이 빠진다
+        from agent_usage.providers import claude
+        iso = lambda ts: datetime.fromtimestamp(ts, timezone.utc).isoformat()
+        first, second = END, END + 12 * H
+        ce = {"eligible": True, "grants": [
+            {"resets_left": 1, "ends_at": iso(first), "clears": ["five_hour", "seven_day"]},
+            {"resets_left": 1, "ends_at": iso(second), "clears": ["five_hour", "seven_day"]},
+            {"resets_left": 2, "ends_at": iso(second), "clears": ["five_hour", "seven_day"]}]}
+
+        def at(now):
+            with mock.patch.object(claude.time, "time", return_value=now):
+                rc = claude._reset_credits(ce)
+            self.check_rc(now, rc)
+
+        at(first - 2 * D)
+        self.assertEqual(self.expiry(), [
+            t("n_rc_exp_one", name="Claude 전체", when=fmt.clock_near(first)),
+            t("n_rc_exp_n", name="Claude 전체", n=3, when=fmt.clock_near(second))])
+        at(first - 20 * H)                       # 첫 장만 24시간 안
+        self.assertEqual(len(self.expiry()), 3)
+        at(first + H)                            # 첫 장은 만료됐고 둘째 묶음은 11시간 남았다
+        self.assertEqual(len(self.expiry()), 4)
+        at(first + 2 * H)
+        self.assertEqual(len(self.expiry()), 4)
+
+    def test_codex_details_give_each_expiry(self):
+        from agent_usage.providers import codex
+        iso = lambda ts: datetime.fromtimestamp(ts, timezone.utc).isoformat()
+        now = time.time()
+        d = {"credits": [{"status": "available", "expires_at": iso(now + 60 * H)},
+                         {"status": "available", "expires_at": iso(now + 48 * H)},
+                         {"status": "redeemed", "expires_at": iso(now + 2 * H)},
+                         {"status": "available", "expires_at": iso(now - H)}]}
+        ends = codex.credit_expiries(d, now)
+        self.assertEqual([round((e - now) / H) for e in ends], [48, 60])
+        self.assertEqual(codex.credit_expiry(d, now), ends[0])
+        self.assertEqual(codex.credit_expiries({"credits": "?"}, now), [])
+        rc = ResetCredits(2, ends[0], expiries=[("", 1, e) for e in ends])
+        self.check_rc(now, rc, "Codex")
+        self.assertEqual(len(self.expiry()), 2)
+
+    def test_a_different_credit_a_few_minutes_apart_is_not_the_same_one(self):
+        # Codex 검토 지적 3: 한도 주기용 10분 허용 오차로는 5분 차이 재설정권이 같은 것으로 묶였다
+        self.check(END - 10 * H, [("전체", 1, END)])
+        self.check(END - 9 * H, [("전체", 1, END + 300)])
+        self.assertEqual(len(self.expiry()), 2)
+
+    def test_no_repeat_when_the_time_moves_later_right_at_the_expiry(self):
+        self.check(END - 10 * H, [("전체", 1, END)])
+        self.check(END, [("전체", 1, END + 1)])                 # 지적 3: 기록을 먼저 지워 다시 알렸다
+        self.assertEqual(len(self.expiry()), 1)
+
+    def test_old_records_go_away_while_the_credit_count_is_unknown(self):
+        # Codex 검토 지적 4: 작업 기록으로 대신한 조회(재설정권 정보 없음)만 이어져도 지난 기록은 지운다
+        self.check(END - 10 * H, count=1, expires_at=END, title="Codex")
+        self.assertIsNotNone(self.state())
+        self.check_rc(END + H, None, "Codex")
+        self.assertIsNone(self.state())
+        self.assertEqual(len(self.expiry()), 1)
+
+    def test_old_records_go_away_when_only_old_data_comes(self):
+        self.check(END - 10 * H, count=1, expires_at=END, title="Codex")
+        with mock.patch.object(notify.time, "time", return_value=END + H):
+            self.n.check(Usage(self.provider, "Codex", data_at=END - 11 * H))      # 이미 본 것보다 옛 자료
+        self.assertIsNone(self.state())
+
+    def test_a_broken_record_is_dropped_and_the_rest_still_works(self):
+        # Codex 검토 지적 5: stage가 목록이면 TypeError로 그 조회의 상태 저장이 통째로 빠졌다
+        key = f"{self.provider}:rc_expiry"
+        self.n.state.data[key] = [{"kind": "전체", "end": END, "stage": []}, "?", {"kind": 3, "end": END, "stage": "d3"},
+                                  {"kind": "Fable", "end": END, "stage": "h24"}]
+        self.check(END - 10 * H, [("전체", 1, END), ("Fable", 1, END)])
+        self.assertEqual(len(self.expiry()), 1)                # 깨진 기록의 전체만 다시 알리고 Fable은 그대로
+        self.assertEqual(sorted(r["kind"] for r in self.state()), ["Fable", "전체"])
+        self.assertEqual(self.n.state[f"{self.provider}:seen"], END - 10 * H)
+        self.n.state.data[key] = {"not": "a list"}
+        self.check(END - 9 * H, [("Fable", 1, END)])
+        self.assertEqual(len(self.expiry()), 2)
 
     def test_english_text(self):
         i18n.set_language("en")

@@ -260,19 +260,24 @@ def _reset_credits(ce, models=()) -> ResetCredits | None:
         return None
     now = time.time()
     kinds: dict[str, list] = {}                 # 이름 → [개수, 가장 먼저 끝나는 날] (받은 순서대로)
+    by_end: dict[tuple[str, float], int] = {}   # (이름, 끝나는 날) → 개수
     for g in ce.get("grants") or []:
         if not isinstance(g, dict):
             continue
         n, end = as_number(g.get("resets_left")), epoch(g.get("ends_at"))
         if n is None or n < 1 or n != int(n) or (end is not None and end <= now):   # 다 썼거나, 이상한 값이거나, 끝난 것은 빼고
             continue
-        kind = kinds.setdefault(_grant_kind(g, models), [0, None])
+        name = _grant_kind(g, models)
+        kind = kinds.setdefault(name, [0, None])
         kind[0] += int(n)
+        if end:
+            by_end[(name, end)] = by_end.get((name, end), 0) + int(n)
         if end and (kind[1] is None or end < kind[1]):
             kind[1] = end
     ends = [end for _, end in kinds.values() if end]
     return ResetCredits(sum(n for n, _ in kinds.values()), min(ends) if ends else None,
-                        [(name, n, end) for name, (n, end) in kinds.items()])
+                        [(name, n, end) for name, (n, end) in kinds.items()],
+                        [(name, n, end) for (name, end), n in by_end.items()])
 
 
 def _grant_kind(g: dict, models) -> str:
