@@ -23,7 +23,7 @@ from .activity_panel import ActivityPanel
 from .history_panel import HistoryPanel
 from .i18n import t
 from .models import Usage
-from .notify import Notifier
+from .notify import URGENT_EXPIRY_S, Notifier
 from .providers import ALL, BY_ID, Options, fetch_all
 from .settings_window import SettingsWindow
 from .store import DATA_DIR, History, settings
@@ -60,6 +60,24 @@ def reset_lines(rc) -> list[tuple[str, bool]]:
     if len(rc.kinds) > 1:
         return [(t("rc_kind_count", kind=k, n=n) + expires(end), True) for k, n, end in rc.kinds]
     return [(t("rc_count", n=rc.count) + expires(rc.expires_at), True)]
+
+
+def reset_rows(rc, now: float | None = None) -> list[tuple[str, bool, str, bool]]:
+    """카드의 재설정권 줄 [(글자, 굵게, 소멸 시각 글자, 곧 소멸)]. reset_lines와 같은 줄을 소멸 시각만 떼어 준다.
+
+    곧 소멸 = 24시간 안에 소멸한다. 그 줄의 소멸 시각은 경고색으로 보인다.
+    """
+    now = time.time() if now is None else now
+    if not rc.count:
+        return [(t("rc_none"), False, "", False)]
+
+    def row(head: str, end) -> tuple[str, bool, str, bool]:
+        tail = t("rc_expires", clock=fmt.clock(end)) if end else ""
+        return head, True, tail, bool(end) and 0 < end - now < URGENT_EXPIRY_S
+
+    if len(rc.kinds) > 1:
+        return [row(t("rc_kind_count", kind=k, n=n), end) for k, n, end in rc.kinds]
+    return [row(t("rc_count", n=rc.count), rc.expires_at)]
 
 
 def early_tip(e: dict, window_key: str, starts_on_use: bool) -> tuple[str, str]:
@@ -660,7 +678,7 @@ class Popup:
                                          "color": theme.STATUS[theme.level(r, threshold)], "when": when,
                                          "early": early_tip(early, w.key, starts_on_use) if early else None})
                 if good.reset_credits is not None:
-                    card["reset"] = reset_lines(good.reset_credits)
+                    card["reset"] = reset_rows(good.reset_credits, now)
                 card["extras"] = list(good.extra)
             if latest and latest.error:
                 card["problem"] = latest.error + (t("last_success", ago=fmt.ago(good.data_at)) if good else "")
@@ -680,7 +698,7 @@ class Popup:
         return (self.pinned, i18n.lang(), tuple(
             (c["id"], c["loading"], bool(c["plan"]), bool(c["meta"]),
              tuple((r["key"], bool(r["note"]), bool(r["when"]), bool(r["early"])) for r in c["rows"]),
-             tuple(bold for _, bold in c["reset"]), len(c["extras"]), c["problem"] is not None, bool(c["hint"]),
+             tuple((bold, bool(tail), urgent) for _, bold, tail, urgent in c["reset"]), len(c["extras"]), c["problem"] is not None, bool(c["hint"]),
              bool(c["login"]))
             for c in m["cards"]))
 
@@ -810,10 +828,16 @@ class Popup:
         for row in c["rows"]:
             refs["rows"][row["key"]] = self._build_row(inner, row)
         refs["reset"] = []
-        for i, (text, bold) in enumerate(c["reset"]):
-            lbl = self._label(inner, text, 9, "text" if bold else "muted", bold=bold)
-            lbl.pack(anchor="w", pady=(px(2) if i else px(8), 0))
-            refs["reset"].append(lbl)
+        for i, (text, bold, tail, urgent) in enumerate(c["reset"]):
+            line = tk.Frame(inner, bg=pal["card"])
+            line.pack(anchor="w", pady=(px(2) if i else px(8), 0))
+            lbl = self._label(line, text, 9, "text" if bold else "muted", bold=bold)
+            lbl.pack(side="left")
+            end = None
+            if tail:                   # 소멸 시각. 24시간 안에 소멸하면 경고색
+                end = self._label(line, tail, 9, "alert" if urgent else "text", bold=bold, padx=0)
+                end.pack(side="left")
+            refs["reset"].append((lbl, end))
         for line in c["extras"]:
             lbl = self._label(inner, line, 8, "text2", wraplength=px(self.WIDTH - 60), justify="left")
             lbl.pack(anchor="w", pady=(px(3), 0))
@@ -916,8 +940,9 @@ class Popup:
                 if r["bar"].value != value:
                     r["bar"].value = value
                     self._draw_bar(r["bar"])
-            for lbl, (text, _) in zip(refs.get("reset", []), c["reset"]):
+            for (lbl, end), (text, _, tail, _) in zip(refs.get("reset", []), c["reset"]):
                 self._set(lbl, text)
+                self._set(end, tail)
             for label, text in zip(refs["extras"], c["extras"]):
                 self._set(label, text)
             if c["problem"] is not None:

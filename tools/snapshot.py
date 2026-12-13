@@ -1,7 +1,8 @@
 """개발용: 앱을 띄워 팝업·사용 기록·작업 현황·설정 화면을 PNG로 저장하고 종료한다.
 
-python tools/snapshot.py <저장폴더> [--fake] [--lang ko|en] [--dark]
+python tools/snapshot.py <저장폴더> [--fake] [--lang ko|en] [--dark] [--expiring]
 --fake: 실제 조회 대신 가짜 데이터(4개 서비스), 가짜 7일치 기록, 가짜 작업 현황을 쓴다 (README 스크린샷용).
+--expiring: 가짜 데이터의 Claude 전체 재설정권이 20시간 뒤 소멸하게 한다 (소멸 시각 경고색 확인용).
 """
 import os
 import random
@@ -35,12 +36,13 @@ if lang:
 
 def fake_usages(ids, opts):
     now = time.time()
+    full_end = now + (20 * 3600 if "--expiring" in args else 21 * 86400)
     return {
         "claude": Usage("claude", "Claude", "Max 5x", [
             Window("five_hour", t("w_5h"), 18, now + 3 * 3600 + 120),
             Window("seven_day", t("w_week"), 27, now + 4.9 * 86400),
             Window("seven_day_fable", t("w_week_scoped", name="Fable"), 0, now + 4.9 * 86400)],
-            reset_credits=ResetCredits(2, now + 21 * 86400, [(t("rc_kind_full"), 1, now + 21 * 86400),
+            reset_credits=ResetCredits(2, full_end, [(t("rc_kind_full"), 1, full_end),
                                                             ("Fable", 1, now + 110 * 86400)]),
             extra=[t("week_breakdown", rows="Claude Code 100%")], source="API"),
         "codex": Usage("codex", "Codex", "Pro", [Window("weekly", t("w_week"), 14, now + 6 * 86400)],

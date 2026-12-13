@@ -1,4 +1,4 @@
-"""부족·초기화·재설정권 알림 판단. 같은 알림을 반복하지 않도록 상태를 파일에 남긴다.
+"""부족·초기화·재설정권(생김, 만료 임박) 알림 판단. 같은 알림을 반복하지 않도록 상태를 파일에 남긴다.
 
 예정보다 이른 초기화: 예정 초기화 시각이 한참 남았는데 사용량이 줄고 새 주기가 시작되면, 서비스가 한도를
 예정보다 일찍 초기화한 것이다 (OpenAI는 Codex 한도를 전체 사용자에게 수시로 초기화한다).
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 
-from .format import clock, countdown
+from .format import clock, clock_near, countdown
 from .i18n import t
 from .models import Usage
 from .store import JsonFile
@@ -25,6 +25,13 @@ EARLY_MARGIN_S = 3600
 EARLY_FIELDS = ("after", "seen", "planned")   # 직전 조회 시각, 초기화를 확인한 시각, 원래 예정 시각
 # 마지막으로 본 자료의 시각이 지금보다 이만큼 넘게 미래면 PC 시계가 뒤로 간 것으로 보고 새 자료를 받는다
 CLOCK_BACK_S = 60
+# 재설정권 만료 알림 단계: 만료까지 남은 시간이 이 안으로 들어오면 한 번씩 알린다 (가까운 단계부터 적는다).
+# 앱이 꺼져 있다가 두 단계를 모두 지나 켜지면 가장 가까운 단계만 알린다.
+EXPIRY_STAGES = (("h24", 24 * 3600), ("d3", 3 * 86400))
+EXPIRY_RANK = {"d3": 1, "h24": 2}
+URGENT_EXPIRY_S = EXPIRY_STAGES[0][1]     # 카드에서 소멸 시각을 경고색으로 보이는 기준
+# 재설정권을 쓰는 곳 안내 문구. 확인된 서비스만 넣는다 (Codex는 앱 화면 위치를 확인하지 못해 넣지 않았다)
+EXPIRY_WHERE = {"claude": "n_rc_exp_where_claude"}
 
 
 def same_cycle(a, b) -> bool:
@@ -64,6 +71,41 @@ class Notifier:
             if isinstance(entry, dict) and _num(entry.get("resets_at")) and now >= entry["resets_at"]:
                 entry.pop("early", None)
                 entry.pop("early_pending", None)
+
+    def _credit_expiry(self, usage: Usage, now: float, notify: bool) -> None:
+        """재설정권마다 만료 3일 전·24시간 전에 한 번씩 알린다.
+
+        같은 재설정권(종류 + 만료 시각)에 보낸 단계를 상태 파일에 남겨 반복하지 않는다. 만료 시각이 다른
+        새 재설정권이 오면 다시 알린다. 만료가 지난 기록은 지운다. 알림이 꺼져 있으면 보낸 것으로 적지 않아서,
+        나중에 켜면 그때의 가장 가까운 단계를 한 번 알린다.
+        """
+        key = f"{usage.provider}:rc_expiry"
+        saved = self.state[key]
+        records = [r for r in saved if isinstance(r, dict) and _num(r.get("end")) and r["end"] > now] \
+            if isinstance(saved, list) else []
+        rc = usage.reset_credits
+        for kind, n, end in (rc.kinds or [("", rc.count, rc.expires_at)]):
+            if not notify or not _num(n) or n < 1 or not _num(end) or end <= now:
+                continue
+            stage = next((s for s, secs in EXPIRY_STAGES if end - now <= secs), None)
+            if stage is None:
+                continue
+            rec = next((r for r in records if r.get("kind") == kind and same_cycle(r["end"], end)), None)
+            if rec and EXPIRY_RANK.get(rec.get("stage"), 0) >= EXPIRY_RANK[stage]:
+                continue
+            name = f"{usage.title} {kind}".strip()
+            where = EXPIRY_WHERE.get(usage.provider)
+            self.send(t("n_rc_exp_title"),
+                      t("n_rc_exp_one" if n == 1 else "n_rc_exp_many", name=name, n=int(n), when=clock_near(end))
+                      + (t(where) if where else ""))
+            if rec:
+                rec["stage"] = stage
+            else:
+                records.append({"kind": kind, "end": end, "stage": stage})
+        if records:
+            self.state.data[key] = records
+        else:
+            self.state.data.pop(key, None)
 
     def check(self, usage: Usage) -> None:
         if not usage.ok:
@@ -150,5 +192,6 @@ class Notifier:
             if notify_reset and prev_count is not None and usage.reset_credits.count > prev_count:
                 self.send(t("n_rc_title"), t("n_rc", title=usage.title, n=usage.reset_credits.count))
             self.state.data[key] = usage.reset_credits.count
+            self._credit_expiry(usage, now, notify_reset)
         self.state.data[last_key] = seen
         self.state.save()
