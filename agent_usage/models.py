@@ -32,6 +32,8 @@ class ResetCredits:
     count: int
     expires_at: float | None = None   # 가장 먼저 소멸하는 시각
     kinds: list[tuple[str, int, float | None]] = field(default_factory=list)   # 종류별 (이름, 개수, 가장 먼저 소멸하는 시각)
+    # 소멸 시각별 (종류 이름, 그 시각에 소멸하는 개수, 소멸 시각). 만료 알림용: 같은 종류라도 시각이 다르면 따로 센다
+    expiries: list[tuple[str, int, float]] = field(default_factory=list)
 
 
 @dataclass

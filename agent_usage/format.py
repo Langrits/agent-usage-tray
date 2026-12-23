@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from .i18n import t
 
@@ -32,6 +32,16 @@ def clock(ts: float | None) -> str:
     if dt.date() == datetime.now().date():
         return t("today", hm=hm)
     return t("date", m=dt.month, d=dt.day, wd=t("weekdays")[dt.weekday()], hm=hm)
+
+
+def clock_near(ts: float | None) -> str:
+    """clock()과 같되 내일이면 "내일 07:00"처럼 쓴다 (곧 닥칠 일을 알리는 문구용)."""
+    if not ts:
+        return ""
+    dt = datetime.fromtimestamp(round(ts / 60) * 60)
+    if dt.date() == datetime.now().date() + timedelta(days=1):
+        return t("tomorrow", hm=dt.strftime("%H:%M"))
+    return clock(ts)
 
 
 def clock_span(a: float, b: float) -> tuple[str, str]:

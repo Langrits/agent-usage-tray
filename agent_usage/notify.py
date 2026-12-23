@@ -1,4 +1,4 @@
-"""부족·초기화·재설정권 알림 판단. 같은 알림을 반복하지 않도록 상태를 파일에 남긴다.
+"""부족·초기화·재설정권(생김, 만료 임박) 알림 판단. 같은 알림을 반복하지 않도록 상태를 파일에 남긴다.
 
 예정보다 이른 초기화: 예정 초기화 시각이 한참 남았는데 사용량이 줄고 새 주기가 시작되면, 서비스가 한도를
 예정보다 일찍 초기화한 것이다 (OpenAI는 Codex 한도를 전체 사용자에게 수시로 초기화한다).
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 
-from .format import clock, countdown
+from .format import clock, clock_near, countdown
 from .i18n import t
 from .models import Usage
 from .store import JsonFile
@@ -25,6 +25,16 @@ EARLY_MARGIN_S = 3600
 EARLY_FIELDS = ("after", "seen", "planned")   # 직전 조회 시각, 초기화를 확인한 시각, 원래 예정 시각
 # 마지막으로 본 자료의 시각이 지금보다 이만큼 넘게 미래면 PC 시계가 뒤로 간 것으로 보고 새 자료를 받는다
 CLOCK_BACK_S = 60
+# 재설정권 만료 알림 단계: 만료까지 남은 시간이 이 안으로 들어오면 한 번씩 알린다 (가까운 단계부터 적는다).
+# 앱이 꺼져 있다가 두 단계를 모두 지나 켜지면 가장 가까운 단계만 알린다.
+EXPIRY_STAGES = (("h24", 24 * 3600), ("d3", 3 * 86400))
+EXPIRY_RANK = {"d3": 1, "h24": 2}
+# 같은 재설정권으로 볼 소멸 시각 차이. 서비스가 주는 시각은 1초 안쪽으로 흔들린다. 한도 주기용 허용 오차(10분)는
+# 몇 분 차이로 소멸하는 다른 재설정권을 같은 것으로 볼 수 있어 따로 좁게 둔다
+EXPIRY_TOLERANCE_S = 60
+URGENT_EXPIRY_S = EXPIRY_STAGES[0][1]     # 카드에서 소멸 시각을 경고색으로 보이는 기준
+# 재설정권을 쓰는 곳 안내 문구. 확인된 서비스만 넣는다 (Codex는 앱 화면 위치를 확인하지 못해 넣지 않았다)
+EXPIRY_WHERE = {"claude": "n_rc_exp_where_claude"}
 
 
 def same_cycle(a, b) -> bool:
@@ -65,6 +75,50 @@ class Notifier:
                 entry.pop("early", None)
                 entry.pop("early_pending", None)
 
+    def _credit_expiry(self, usage: Usage, now: float, notify: bool) -> None:
+        """재설정권마다 만료 3일 전·24시간 전에 한 번씩 알린다.
+
+        같은 재설정권(종류 + 만료 시각)에 보낸 단계를 상태 파일에 남겨 반복하지 않는다. 만료 시각이 다른
+        새 재설정권이 오면 다시 알린다. 만료가 지난 기록은 지운다. 알림이 꺼져 있으면 보낸 것으로 적지 않아서,
+        나중에 켜면 그때의 가장 가까운 단계를 한 번 알린다. 재설정권 정보가 없는 조회(usage.reset_credits가
+        None)에서는 지난 기록만 지운다.
+        """
+        key = f"{usage.provider}:rc_expiry"
+        saved = self.state[key]
+        # 깨진 항목은 버린다. 서비스가 준 시각이 조금 뒤로 흔들려도 같은 기록에 맞도록 허용 오차만큼 더 둔다
+        records = [r for r in saved if isinstance(r, dict) and isinstance(r.get("kind"), str)
+                   and isinstance(r.get("stage"), str) and r["stage"] in EXPIRY_RANK and _num(r.get("end"))
+                   and r["end"] + EXPIRY_TOLERANCE_S > now] if isinstance(saved, list) else []
+        rc = usage.reset_credits
+        exact = bool(rc and rc.expiries)          # 소멸 시각별 개수를 안다. 모르면 종류별 개수와 가장 이른 시각만 안다
+        items = (rc.expiries or rc.kinds or [("", rc.count, rc.expires_at)]) if rc and notify else []
+        free = list(records)       # 이번 조회의 항목과 아직 짝짓지 않은 저장 기록. 기록 하나는 항목 하나에만 쓴다
+        for kind, n, end in items:
+            if not _num(n) or n < 1 or not _num(end) or end <= now:
+                continue
+            near = [r for r in free if r["kind"] == kind and abs(r["end"] - end) < EXPIRY_TOLERANCE_S]
+            rec = min(near, key=lambda r: abs(r["end"] - end)) if near else None
+            if rec:
+                free.remove(rec)
+            stage = next((s for s, secs in EXPIRY_STAGES if end - now <= secs), None)
+            if stage is None:
+                continue
+            if rec and EXPIRY_RANK[rec["stage"]] >= EXPIRY_RANK[stage]:
+                continue
+            text = "n_rc_exp_one" if n == 1 else ("n_rc_exp_n" if exact else "n_rc_exp_many")
+            where = EXPIRY_WHERE.get(usage.provider)
+            self.send(t("n_rc_exp_title"),
+                      t(text, name=f"{usage.title} {kind}".strip(), n=int(n), when=clock_near(end))
+                      + (t(where) if where else ""))
+            if rec:
+                rec["stage"] = stage
+            else:
+                records.append({"kind": kind, "end": end, "stage": stage})
+        if records:
+            self.state.data[key] = records
+        else:
+            self.state.data.pop(key, None)
+
     def check(self, usage: Usage) -> None:
         if not usage.ok:
             return
@@ -77,6 +131,7 @@ class Notifier:
             # 이것으로 판단하면 지난 상태로 되돌아가 같은 초기화를 두 번 알리게 되므로 판단도 저장도 하지 않는다
             # (재설정권 개수도). 마지막 시각이 지금보다 미래면 PC 시계가 뒤로 간 것이라 새 자료로 받는다
             self._expire(usage, now)
+            self._credit_expiry(Usage(usage.provider, usage.title), now, False)     # 지난 만료 기록만 지운다
             self.state.save()
             return
         threshold = self.settings["low_threshold"]
@@ -150,5 +205,6 @@ class Notifier:
             if notify_reset and prev_count is not None and usage.reset_credits.count > prev_count:
                 self.send(t("n_rc_title"), t("n_rc", title=usage.title, n=usage.reset_credits.count))
             self.state.data[key] = usage.reset_credits.count
+        self._credit_expiry(usage, now, notify_reset)
         self.state.data[last_key] = seen
         self.state.save()

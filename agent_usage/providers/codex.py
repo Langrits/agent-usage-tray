@@ -71,7 +71,9 @@ def _from_api() -> Usage:
         try:                    # 소멸 시각을 못 읽어도 개수는 그대로 보여 준다
             r = requests.get(RESET_CREDITS_URL, timeout=15, headers=headers)
             r.raise_for_status()
-            usage.reset_credits.expires_at = credit_expiry(r.json(), time.time())
+            ends = credit_expiries(r.json(), time.time())
+            usage.reset_credits.expires_at = ends[0] if ends else None
+            usage.reset_credits.expiries = [("", ends.count(e), e) for e in dict.fromkeys(ends)]
         except (requests.RequestException, ValueError) as e:
             log.info("codex: reset credit details unavailable: %s", type(e).__name__)
     return usage
@@ -112,15 +114,20 @@ def _add_extra_limit(usage: Usage, extra: dict) -> None:
                                         used, w.get("reset_at")))
 
 
-def credit_expiry(d, now: float) -> float | None:
-    """재설정권 상세 응답에서 쓸 수 있는(available) 것 중 가장 먼저 소멸하는 시각. 모양이 다르면 None."""
+def credit_expiries(d, now: float) -> list[float]:
+    """재설정권 상세 응답에서 쓸 수 있는(available) 것마다의 소멸 시각 (이른 순). 모양이 다르면 빈 목록."""
     credits = d.get("credits") if isinstance(d, dict) else None
     if not isinstance(credits, list):
-        return None
+        return []
     ends = [epoch(c.get("expires_at")) for c in credits
             if isinstance(c, dict) and c.get("status") == "available"]
-    ends = [e for e in ends if e and e > now]
-    return min(ends) if ends else None
+    return sorted(e for e in ends if e and e > now)
+
+
+def credit_expiry(d, now: float) -> float | None:
+    """재설정권 상세 응답에서 쓸 수 있는(available) 것 중 가장 먼저 소멸하는 시각. 모양이 다르면 None."""
+    ends = credit_expiries(d, now)
+    return ends[0] if ends else None
 
 
 def _from_logs() -> Usage:
